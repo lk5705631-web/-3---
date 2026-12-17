@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>רדיו שמעון — 3. מאזינים</title>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --card-2: #0b1220; --text: #f8fafc;
+      --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --danger: #ef4444; --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    header { background: var(--card-2); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; display: inline-block; }
+    .b-live { background: rgba(34,197,94,.2); color: #86efac; border: 1px solid var(--ok); }
+    .b-stop { background: rgba(239,68,68,.2); color: #fca5a5; border: 1px solid var(--danger); }
+    .container { max-width: 1120px; margin: 18px auto; padding: 0 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .panel { background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; }
+    h2 { margin: 0 0 10px 0; font-size: 18px; }
+    input, button { font-family: inherit; font-size: 14px; border-radius: 8px; border: 1px solid var(--border); padding: 8px 12px; }
+    input[type="text"] { background: var(--card-2); color: var(--text); width: 100%; margin-bottom: 8px; }
+    button { background: var(--accent); color: #062033; font-weight: 700; cursor: pointer; border: none; margin: 3px; }
+    button.ok { background: var(--ok); color: #052e16; }
+    button.warn { background: #f59e0b; color: #271500; }
+    button.danger { background: var(--danger); color: #fff; }
+    button.small { padding: 5px 10px; font-size: 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .chat-box { height: 180px; overflow-y: auto; background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+    .poll-bar-bg { background: #020617; border: 1px solid var(--border); border-radius: 999px; height: 12px; overflow: hidden; margin-top: 4px; }
+    .poll-bar-fill { height: 100%; background: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <strong>רדיו שמעון — מאזינים</strong>
+      <span id="airBadge" class="badge b-live">השידור פעיל</span>
+    </div>
+    <div id="listenerCount" class="muted">מאזינים מחוברים: 0</div>
+  </header>
+
+  <div class="container">
+    <div class="grid-2">
+      <div class="card">
+        <h2>האזנה לשידור החי</h2>
+        <div class="panel">
+          <div id="nowBroadcasters" style="font-weight:700;">בשידור כרגע: שידור רדיו שמעון</div>
+          <div id="nowTrack" style="margin-top:6px; color:#86efac; font-weight:700;">שיר מתנגן כרגע: אין שיר פעיל</div>
+          <div id="nowArtist" style="margin-top:2px; color:#e2e8f0;">זמר: לא ידוע</div>
+          <div id="nowAlbum" style="margin-top:2px; color:#cbd5e1;">אלבום / הערה: לא ידוע</div>
+        </div>
+
+        <div style="margin-top:12px;">
+          <label class="muted">השם שלך</label>
+          <input id="lisName" type="text" placeholder="השם שלך" />
+          <label class="muted">נושא שיחה (אופציונלי)</label>
+          <input id="lisTopic" type="text" placeholder="דרישת שלום / השתתפות" />
+          <div class="row">
+            <button id="btnJoinAir" class="ok">התחל האזנה</button>
+            <button id="btnAskCall" class="warn">בקש לעלות לקו שידור</button>
+            <button id="btnHangup" class="danger small">נתק שיחה</button>
+          </div>
+          <div id="callMsg" class="muted" style="margin-top:8px;">סטטוס שיחה: ממתין</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>סקר חי וצ'אט מאזינים</h2>
+        <div id="pollBox" class="panel" style="margin-bottom:14px;">
+          <div class="muted">אין כרגע סקר פעיל.</div>
+        </div>
+
+        <div id="chatBox" class="chat-box"></div>
+        <div class="row">
+          <input id="chatInp" type="text" placeholder="כתוב הודעה לצ'אט..." style="flex:1; margin:0;" />
+          <button id="btnSend">שלח</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyDhuVSftA_M4FlUQnRpS0SBBNAN52OtJo2m89dyL-e81-cCp00hPh0lZ5FUdcb6rLP/exec";
+    const SERVER_URL = "https://radio-2-sa9j.onrender.com";
+    const socket = io(SERVER_URL, { transports: ["polling", "websocket"] });
+    let joined = false;
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function applyListenerState(st) {
+      if (!st) return;
+      document.getElementById("listenerCount").textContent = `מאזינים מחוברים: ${st.liveListeners || 0}`;
+      const air = document.getElementById("airBadge");
+      if (st.isBroadcastStopped) {
+        air.textContent = "השידור מושהה כרגע";
+        air.className = "badge b-stop";
+      } else {
+        air.textContent = "השידור פעיל";
+        air.className = "badge b-live";
+      }
+
+      const names = (st.liveBroadcastersNames || []).join(", ");
+      document.getElementById("nowBroadcasters").textContent = names
+        ? `בשידור כרגע: ${names}`
+        : "בשידור כרגע: שידור חי";
+
+      document.getElementById("nowTrack").textContent = st.nowPlayingTrack
+        ? `שיר מתנגן כרגע: ${st.nowPlayingTrack}`
+        : "שיר מתנגן כרגע: אין שיר פעיל";
+      document.getElementById("nowArtist").textContent = `זמר: ${st.nowPlayingArtist || "לא ידוע"}`;
+      document.getElementById("nowAlbum").textContent = `אלבום / הערה: ${st.nowPlayingAlbum || "לא ידוע"}`;
+
+      const pollBox = document.getElementById("pollBox");
+      if (!st.activePoll) {
+        pollBox.innerHTML = `<div class="muted">אין כרגע סקר פעיל.</div>`;
+      } else {
+        const p = st.activePoll;
+        const tot = Number(p.totalVotes || 0);
+        pollBox.innerHTML = `<strong>${escapeHtml(p.question)}</strong> <span class="muted">(${tot} הצבעות)</span>` +
+          (p.options || []).map((o, i) => {
+            const pct = tot > 0 ? Math.round((o.votes / tot) * 100) : 0;
+            return `<div style="margin-top:8px;">
+              <div class="row" style="justify-content:space-between;">
+                <button class="ok small" onclick="votePoll(${i})">${escapeHtml(o.label)}</button>
+                <strong>${o.votes} (${pct}%)</strong>
+              </div>
+              <div class="poll-bar-bg"><div class="poll-bar-fill" style="width:${pct}%;"></div></div>
+            </div>`;
+          }).join("");
+      }
+    }
+
+    function votePoll(optionIndex) {
+      socket.emit("vote_poll", { optionIndex });
+    }
+
+    socket.on("listener_state", applyListenerState);
+    socket.on("public_broadcast_ping", applyListenerState);
+
+    socket.on("chat_message", (m) => {
+      const box = document.getElementById("chatBox");
+      box.innerHTML += `<div><span class="muted">[${escapeHtml(m.time)}]</span> <strong>${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)}</div>`;
+      box.scrollTop = box.scrollHeight;
+    });
+
+    socket.on("call_connected_to_producer", ({ lineId }) => {
+      document.getElementById("callMsg").textContent = `מחובר לקו ${lineId}`;
+    });
+    socket.on("call_transferred_to_broadcaster", ({ lineId }) => {
+      document.getElementById("callMsg").textContent = `קו ${lineId} — עלית לשידור!`;
+    });
+    socket.on("call_ended", () => {
+      document.getElementById("callMsg").textContent = "השיחה נותקה";
+    });
+
+    document.getElementById("btnJoinAir").addEventListener("click", () => {
+      const name = document.getElementById("lisName").value.trim() || "מאזין";
+      joined = true;
+      socket.emit("listener_join", { name });
+      document.getElementById("callMsg").textContent = `מחובר להאזנה בשם ${name}`;
+    });
+
+    document.getElementById("btnAskCall").addEventListener("click", () => {
+      const name = document.getElementById("lisName").value.trim() || "מאזין";
+      const topic = document.getElementById("lisTopic").value.trim() || "שיחה לשידור";
+      if (!joined) {
+        joined = true;
+        socket.emit("listener_join", { name });
+      }
+      socket.emit("listener_request_call", { name, topic });
+      document.getElementById("callMsg").textContent = "הבקשה נשלחה לצוות...";
+    });
+
+    document.getElementById("btnHangup").addEventListener("click", () => {
+      for (let id = 1; id <= 6; id++) socket.emit("hangup_line", { lineId: id });
+      document.getElementById("callMsg").textContent = "השיחה נותקה";
+    });
+
+    document.getElementById("btnSend").addEventListener("click", () => {
+      const inp = document.getElementById("chatInp");
+      if (!inp.value.trim()) return;
+      const name = document.getElementById("lisName").value.trim() || "מאזין";
+      socket.emit("listener_chat_message", { senderName: name, text: inp.value.trim() });
+      inp.value = "";
+    });
+
+    window.addEventListener("beforeunload", () => {
+      if (joined) socket.emit("listener_leave");
+    });
+  </script>
+</body>
+</html>
