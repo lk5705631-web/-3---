@@ -16,8 +16,8 @@
     .badge { padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; display: inline-block; }
     .b-live { background: rgba(34,197,94,.2); color: #86efac; border: 1px solid var(--ok); }
     .b-stop { background: rgba(239,68,68,.2); color: #fca5a5; border: 1px solid var(--danger); }
-    .container { max-width: 1120px; margin: 18px auto; padding: 0 16px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .container { max-width: 1180px; margin: 18px auto; padding: 0 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
     .panel { background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; }
     h2 { margin: 0 0 10px 0; font-size: 18px; }
@@ -33,6 +33,8 @@
     .chat-box { height: 180px; overflow-y: auto; background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
     .poll-bar-bg { background: #020617; border: 1px solid var(--border); border-radius: 999px; height: 12px; overflow: hidden; margin-top: 4px; }
     .poll-bar-fill { height: 100%; background: var(--accent); }
+    audio { width: 100%; margin-top: 8px; }
+    video { width: 100%; max-height: 290px; background: #020617; border-radius: 10px; border: 1px solid var(--border); display: block; }
   </style>
 </head>
 <body>
@@ -47,12 +49,25 @@
   <div class="container">
     <div class="grid-2">
       <div class="card">
-        <h2>האזנה לשידור החי</h2>
+        <h2>נגן שמע לשידור החי</h2>
         <div class="panel">
           <div id="nowBroadcasters" style="font-weight:700;">בשידור כרגע: שידור רדיו שמעון</div>
           <div id="nowTrack" style="margin-top:6px; color:#86efac; font-weight:700;">שיר מתנגן כרגע: אין שיר פעיל</div>
           <div id="nowArtist" style="margin-top:2px; color:#e2e8f0;">זמר: לא ידוע</div>
           <div id="nowAlbum" style="margin-top:2px; color:#cbd5e1;">אלבום / הערה: לא ידוע</div>
+
+          <audio id="listenerAudioPlayer" controls preload="none" playsinline></audio>
+          <div class="row" style="margin-top:8px;">
+            <button id="btnPlayStream" class="ok small">נגן שידור חי</button>
+            <button id="btnStopStream" class="danger small">עצור שמע</button>
+          </div>
+          <div id="audioStreamStatus" class="muted" style="margin-top:6px;">לחץ "נגן שידור חי" להאזנה לזרם השמע</div>
+        </div>
+
+        <div class="panel">
+          <h2 style="margin-bottom:8px;">מצלמת שדרן / שיתוף מסך</h2>
+          <video id="listenerVideoPlayer" autoplay playsinline controls></video>
+          <div id="videoStreamStatus" class="muted" style="margin-top:6px;">אין כרגע מצלמת שדרן או שיתוף מסך פעיל למאזינים</div>
         </div>
 
         <div style="margin-top:12px;">
@@ -87,20 +102,137 @@
   <script>
     const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyDhuVSftA_M4FlUQnRpS0SBBNAN52OtJo2m89dyL-e81-cCp00hPh0lZ5FUdcb6rLP/exec";
     const SERVER_URL = "https://radio-2-sa9j.onrender.com";
+    const STREAM_URL = `${SERVER_URL}/stream`;
+
     const socket = io(SERVER_URL, { transports: ["polling", "websocket"] });
+    const audioEl = document.getElementById("listenerAudioPlayer");
+    const videoEl = document.getElementById("listenerVideoPlayer");
+
     let joined = false;
+    let isBroadcastStopped = false;
+    const peerConnections = new Map(); // broadcasterSocketId -> RTCPeerConnection
+    const iceServers = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 
     function escapeHtml(s) {
       return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
+    function playLiveAudioStream() {
+      if (isBroadcastStopped) {
+        document.getElementById("audioStreamStatus").textContent = "השידור מושהה כרגע";
+        return;
+      }
+      audioEl.src = `${STREAM_URL}?t=${Date.now()}`;
+      audioEl.play()
+        .then(() => {
+          document.getElementById("audioStreamStatus").textContent = "מאזין לשידור החי";
+        })
+        .catch(() => {
+          document.getElementById("audioStreamStatus").textContent = "לחץ שוב על הנגן להפעלת שמע בדפדפן";
+        });
+    }
+
+    function stopLiveAudioStream() {
+      audioEl.pause();
+      audioEl.removeAttribute("src");
+      audioEl.load();
+      document.getElementById("audioStreamStatus").textContent = "השמע הופסק";
+    }
+
+    document.getElementById("btnPlayStream").addEventListener("click", playLiveAudioStream);
+    document.getElementById("btnStopStream").addEventListener("click", stopLiveAudioStream);
+
+    function ensureListenerPeerConnection(broadcasterSocketId) {
+      if (peerConnections.has(broadcasterSocketId)) {
+        return peerConnections.get(broadcasterSocketId);
+      }
+      const pc = new RTCPeerConnection(iceServers);
+
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          const stream = event.streams[0];
+          if (stream.getVideoTracks().length > 0) {
+            videoEl.srcObject = stream;
+            videoEl.play().catch(() => {});
+            document.getElementById("videoStreamStatus").textContent = "מוצגת מצלמת שדרן / שיתוף מסך חי";
+          }
+          if (stream.getAudioTracks().length > 0 && !audioEl.src) {
+            audioEl.srcObject = stream;
+            audioEl.play().catch(() => {});
+          }
+        }
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit("webrtc_signal", {
+            toSocketId: broadcasterSocketId,
+            context: "listener_broadcast_view",
+            data: { candidate: event.candidate }
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
+          pc.close();
+          peerConnections.delete(broadcasterSocketId);
+          if (peerConnections.size === 0) {
+            videoEl.srcObject = null;
+            document.getElementById("videoStreamStatus").textContent = "שידור הווידאו / שיתוף המסך הסתיים";
+          }
+        }
+      };
+
+      peerConnections.set(broadcasterSocketId, pc);
+      return pc;
+    }
+
+    socket.on("broadcaster_stream_available", async ({ broadcasterSocketId }) => {
+      if (!broadcasterSocketId || broadcasterSocketId === socket.id) return;
+      const pc = ensureListenerPeerConnection(broadcasterSocketId);
+      try {
+        const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+        await pc.setLocalDescription(offer);
+        socket.emit("webrtc_signal", {
+          toSocketId: broadcasterSocketId,
+          context: "listener_broadcast_view",
+          data: { offer }
+        });
+      } catch (_) {}
+    });
+
+    socket.on("webrtc_signal", async ({ fromSocketId, data }) => {
+      if (!fromSocketId || !data) return;
+      const pc = ensureListenerPeerConnection(fromSocketId);
+      try {
+        if (data.offer) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          socket.emit("webrtc_signal", {
+            toSocketId: fromSocketId,
+            context: "listener_broadcast_view",
+            data: { answer }
+          });
+        } else if (data.answer) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+        } else if (data.candidate) {
+          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+        }
+      } catch (_) {}
+    });
+
     function applyListenerState(st) {
       if (!st) return;
+      isBroadcastStopped = Boolean(st.isBroadcastStopped);
       document.getElementById("listenerCount").textContent = `מאזינים מחוברים: ${st.liveListeners || 0}`;
+
       const air = document.getElementById("airBadge");
-      if (st.isBroadcastStopped) {
+      if (isBroadcastStopped) {
         air.textContent = "השידור מושהה כרגע";
         air.className = "badge b-stop";
+        stopLiveAudioStream();
       } else {
         air.textContent = "השידור פעיל";
         air.className = "badge b-live";
@@ -164,6 +296,7 @@
       const name = document.getElementById("lisName").value.trim() || "מאזין";
       joined = true;
       socket.emit("listener_join", { name });
+      playLiveAudioStream();
       document.getElementById("callMsg").textContent = `מחובר להאזנה בשם ${name}`;
     });
 
